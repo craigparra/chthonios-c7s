@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chthonios-c7s"
+version = "0.1.0"
+description = "Keyboard-driven terminal resource browser for Chthonios"
+requires-python = ">=3.12"
+dependencies = [
+    "alt-python-boot-lib>=1.1.1,<2",
+    "httpx>=0.28,<0.30",
+    "textual>=8.2,<9",
+    "PyYAML>=6,<7",
+    "pyperclip>=1.9,<2",
+]
+
+[project.scripts]
+c7s = "c7s.main:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
