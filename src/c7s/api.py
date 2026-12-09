@@ -1,10 +1,12 @@
-"""Read-only access to the Chthonios IAC resource API."""
+"""Client access to the Chthonios IAC resource API."""
 
 import re
 from dataclasses import dataclass
 from urllib.parse import quote
 
 import httpx
+
+from .templates import STATEMENT
 
 
 CORE = "iac.chthonios.org/v1"
@@ -67,38 +69,88 @@ class ResourceClient:
         self.log = self.logger_factory.get_logger("c7s.api")
 
     async def get(self, path, version=None, **params):
+        document = await self._request("GET", path, version, params)
+        if not isinstance(document, dict):
+            raise ApiError("Expected a Chthonios resource object")
+        return document
+
+    async def _request(self, method, path, version, params):
         if version is not None:
             params["apiVersion"] = version
         try:
-            response = await self.http.get(path, params=params)
+            response = await self.http.request(method, path, params=params, json={} if method == "POST" else None)
         except httpx.RequestError as error:
             raise ApiError(f"Connection failed: {error}") from error
-        self.log.debug("IAC GET", {"status": response.status_code})
+        self.log.debug(f"IAC {method}", {"status": response.status_code})
         if response.status_code == 401:
             challenges = response.headers.get("www-authenticate", "")
             if not challenges or re.search(r"(?:^|,)\s*Basic(?:\s|,|$)", challenges, re.I):
                 raise LoginRequired("Basic authentication required")
         if not response.is_success:
-            raise ApiError(f"HTTP {response.status_code} {response.reason_phrase} · {path}")
+            detail = ""
+            if method == "POST":
+                try:
+                    message = response.json()
+                except ValueError:
+                    message = response.text
+                if isinstance(message, str) and message.strip():
+                    detail = f" · {message.strip()[:300]}"
+            raise ApiError(f"HTTP {response.status_code} {response.reason_phrase} · {path}{detail}")
         try:
-            document = response.json()
+            return response.json()
         except ValueError as error:
             raise ApiError("Expected JSON from the IAC API. Check the configured server path.") from error
-        if not isinstance(document, dict):
-            raise ApiError("Expected a Chthonios resource object")
-        return document
+
+    async def rescore_statement(self, namespace, name, kind):
+        result = await self._request("POST", kind.path(namespace, name, "rescore"), kind.version, {})
+        if not isinstance(result, dict) or "rescored" not in result:
+            raise ApiError("Rescore response did not include a count")
+        return result
+
+    async def statement_results(self, path, namespace):
+        version, kind = STATEMENT
+        async def page(offset):
+            data = await self._request("POST", path, version, {"offset": offset, "limit": self.page_size})
+            if isinstance(data, list):
+                return {"spec": {"items": data}}
+            if isinstance(data, dict) and isinstance(data.get("candidates"), list):
+                items = []
+                seen = set()
+                for candidate in data["candidates"]:
+                    ref = candidate["statement"]
+                    scope = ref.get("namespace") or namespace
+                    if (ref.get("apiVersion"), ref.get("kind")) != STATEMENT:
+                        raise ApiError("Expected a Statement candidate")
+                    key = (scope, ref["name"])
+                    if key not in seen:
+                        seen.add(key)
+                        items.append(await self.get(resource_path("namespaces", scope, kind, ref["name"]), version))
+                return {"spec": {"items": items}}
+            if not isinstance(data, dict):
+                raise ApiError("Expected a Statement result list")
+            return data
+
+        items = await self._pages(path, page)
+        if any((item.get("apiVersion"), item.get("kind")) != STATEMENT for item in items):
+            raise ApiError("Expected context.chthonios.org/v1 Statements")
+        return items
 
     async def items(self, kind, namespace, *suffix):
-        return await self._pages(kind.path(namespace, *suffix), kind.version)
+        return await self.list_items(kind.path(namespace, *suffix), kind.version)
 
     async def namespace_resources(self, namespace):
-        return await self._pages(resource_path("namespaces", namespace, "-", "resources"))
+        return await self.list_items(resource_path("namespaces", namespace, "-", "resources"))
 
-    async def _pages(self, path, version=None):
+    async def list_items(self, path, version=None):
+        async def page(offset):
+            return await self.get(path, version, offset=offset, limit=self.page_size)
+        return await self._pages(path, page, aggregate=version is None)
+
+    async def _pages(self, path, fetch_page, aggregate=False):
         rows = []
         offset = 0
         while True:
-            page = await self.get(path, version, offset=offset, limit=self.page_size)
+            page = await fetch_page(offset)
             items = (page.get("spec") or {}).get("items")
             if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
                 raise ApiError(f"Expected a ResourceList with spec.items at {path}")
@@ -106,7 +158,7 @@ class ResourceClient:
             meta = page.get("metadata") or {}
             # The Java aggregate copies the source page size but drops its total,
             # offset and continuation flag. Size counts rows before list transforms.
-            if version is None and meta.get("count") == 0 and meta.get("size", 0) > 0:
+            if aggregate and meta.get("count") == 0 and meta.get("size", 0) > 0:
                 offset += meta["size"]
                 continue
             if not meta.get("continue"):

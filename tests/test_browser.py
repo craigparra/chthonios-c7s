@@ -305,3 +305,141 @@ def test_document_row_browser_and_unique_columns(tmp_path, monkeypatch):
             assert len(table.ordered_columns) == len(app.screen.columns)
 
     asyncio.run(run())
+
+
+def test_child_navigation_branch(tmp_path):
+    parent = resource("selected", "Folder", version="folders.test/v2")
+    child = resource("notes", "Document")
+    root = "namespaces/alpha/-/resources"
+    children = "namespaces/alpha/Folder/selected/-/resources"
+    detail = "namespaces/alpha/Document/notes"
+
+    def respond(request):
+        path = request.url.path.removeprefix("/iac/")
+        if path == detail:
+            assert request.url.params["apiVersion"] == CORE
+            return httpx.Response(200, json=child)
+        pages = {
+            root: [resource("first", "Folder"), parent],
+            children: [child, resource("event", "Event")],
+            detail + "/-/resources": [],
+        }
+        if path == children:
+            assert request.url.params["apiVersion"] == parent["apiVersion"]
+        return httpx.Response(200, json={"spec": {"items": pages[path]}})
+
+    async def run():
+        ctx = context(tmp_path)
+        client = ctx.get("resource_client")
+        client.connect(httpx.MockTransport(respond))
+        app = Browser(client, ctx.get("local_state"), namespace="alpha")
+        async with app.run_test() as pilot:
+            await pilot.press("colon", "c")
+            assert app.screen.query_one("#command", Input).value == "c"
+            await pilot.press("escape", "slash", "c")
+            assert app.screen.query_one("#filter", Input).value == "c"
+            await pilot.press("backspace", *"folder", "enter", "j", "c")
+            await pilot.pause()
+            assert app.screen.query_one(".route", Static).content == f"</{children}>"
+            assert [row.cells[2] for row in app.screen.entries] == ["Document", "Event"]
+            await pilot.press("c")
+            await pilot.pause()
+            assert app.screen.route == detail + "/-/resources"
+            assert app.screen.query_one(DataTable).row_count == 0
+            await pilot.press("escape", "enter")
+            await pilot.pause()
+            assert yaml.safe_load(app.screen.query_one(TextArea).text) == child
+            await pilot.press("escape")
+            assert app.screen.route == children
+            await pilot.press("escape")
+            assert app.screen.route == root
+            assert app.screen.query_one(DataTable).cursor_row == 1
+            assert app.screen.query_one(Input).value == "folder"
+
+    asyncio.run(run())
+
+
+def test_statement_commands_indexes_and_result_branches(tmp_path):
+    version = "context.chthonios.org/v1"
+    source = resource("claim", "Statement", version=version)
+    source["metadata"]["annotations"] = {"iac.chthonios.org/indexes": {
+        "subject": "v1/context/Document/index-html", "predicate": "rdf/Property/type",
+        "object": "dcmitype/Class/InteractiveResource", "context": None,
+        "bounded": True, "boundedContext": False,
+    }}
+    target = resource("match", "Statement", version=version)
+    target["metadata"]["namespace"] = "other"
+    ref = dict(apiVersion=version, kind="Statement", namespace="other", name="match")
+    wrong_version = resource("rdf-claim", "Statement", version="rdf.chthonios.org/v1")
+    posts = []
+
+    def respond(request):
+        path = request.url.path.removeprefix("/iac/namespaces/")
+        if request.method == "POST":
+            posts.append(path)
+            assert request.url.params["apiVersion"] == version
+            assert json.loads(request.content) == {}
+            if path == "context/Statement/claim/similar":
+                return httpx.Response(200, json={"candidates": [{"statement": ref}] * 2})
+            assert path == "other/Statement/match/rescore"
+            assert "offset" not in request.url.params
+            return httpx.Response(200, json={"namespace": "other", "rescored": 3})
+        if path == "other/Statement/match":
+            return httpx.Response(200, json=target)
+        lists = {
+            "context/-/resources": [wrong_version, source],
+            "default/CustomResourceDefinition": [
+                resource(v, "CustomResourceDefinition", {"apiVersion": v, "kind": "Statement"})
+                for v in (version, wrong_version["apiVersion"])
+            ],
+            "default/Aliases": [], "default/ApiGroup": [],
+            "context/Statement": [source],
+        }
+        if path == "context/Statement":
+            assert request.url.params["apiVersion"] == version
+        return httpx.Response(200, json={"spec": {"items": lists[path]}})
+
+    async def run():
+        ctx = context(tmp_path)
+        client = ctx.get("resource_client")
+        client.connect(httpx.MockTransport(respond))
+        app = Browser(client, ctx.get("local_state"), namespace="context")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert "Subject" not in app.screen.columns
+            await pilot.press("s", "R")
+            assert not posts
+            for command in ("statements", "st"):
+                await pilot.press("colon", *command, "enter")
+                await pilot.pause()
+                assert app.screen.route == "namespaces/context/Statement"
+                cells = dict(zip(app.screen.columns, app.screen.entries[0].cells))
+                assert cells["Subject"] == "v1/context/Document/index-html"
+                assert cells["Predicate"] == "rdf/Property/type"
+                assert cells["Object"] == "dcmitype/Class/InteractiveResource"
+                assert (cells["Context"], cells["Bounded context"], cells["Bounded"]) == ("—", "false", "true")
+            await pilot.press("slash", *"interactive", "enter", "s")
+            await pilot.pause()
+            assert app.screen.route == "namespaces/context/Statement/claim/similar"
+            assert [e.cells[:2] for e in app.screen.entries] == [("other", "match")]
+            assert "Subject" in app.screen.columns
+            await pilot.press("R", "escape")
+            assert posts == ["context/Statement/claim/similar"]
+            for y, line in enumerate(app.screen._compositor.render_strips()):
+                if "[R] Rescore" in line.text:
+                    await pilot.click(offset=(line.text.index("[R] Rescore"), y))
+                    break
+            await pilot.press("y")
+            await pilot.pause()
+            assert app.screen.query_one(".status", Static).content == "Rescored 3 in namespace other"
+            await pilot.press("enter")
+            await pilot.pause()
+            assert yaml.safe_load(app.screen.query_one(TextArea).text) == target
+            await pilot.press("escape")
+            assert app.screen.route == "namespaces/context/Statement/claim/similar"
+            await pilot.press("escape")
+            assert app.screen.query_one(Input).value == "interactive"
+            assert app.screen.route == "namespaces/context/Statement"
+        assert posts == ["context/Statement/claim/similar", "other/Statement/match/rescore"]
+
+    asyncio.run(run())
