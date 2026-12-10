@@ -4,6 +4,25 @@ A full-screen, keyboard-driven resource browser for Chthonios. Open a namespace,
 
 ## Run
 
+Run the published package in a uv-managed environment with Python 3.12 or later:
+
+```sh
+uvx --python 3.12 c7s
+```
+
+To install in your own virtual environment:
+
+```sh
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install c7s
+c7s
+```
+
+You can also use `python -m c7s` in that environment. On an interactive macOS, Linux, or WSL launch with uv available, c7s checks the usual Bash, Zsh, or Fish startup files for a c7s alias or function. If none is found, it offers to add an alias for `uv tool run c7s` and shows the destination file. The alias works from a new shell outside the virtual environment. Declining dismisses the offer for that shell. To run the copy in a particular virtual environment after installing the alias, use its `python -m c7s`.
+
+The initial release is `0.0.0`. For future previews, use development versions such as `0.0.1.dev1` and `0.0.1.dev2`. Once available, `uvx --from 'c7s>=0.0.1.dev1,<=0.0.1' --refresh-package c7s c7s` follows that preview series through its final release.
+
 From this checkout with Python 3.12+ and uv installed:
 
 ```sh
@@ -26,7 +45,7 @@ The header lists commands for the current view. The footer shows its path relati
 
 | Key | Action |
 | --- | --- |
-| :ns or :namespaces, Enter | Open the Namespace table |
+| :ns [namespace [kind]], Enter | Open the Namespace table, switch directly with `:ns foaf`, or filter that namespace’s resource list by kind with `:ns foaf Class`. The aliases `:namespace` and `:namespaces` also work. |
 | :templates, Enter | Search supported kinds, rules, and columns with `/`. Press Enter on a kind to open its table in the current namespace. |
 | :kind [namespace], Enter | Open a kind by name or server-defined alias, optionally in another namespace. Choose a version when the name matches multiple kinds. |
 | j / k | Move down / up a table |

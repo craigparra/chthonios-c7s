@@ -9,6 +9,7 @@ from cdi import Context, Singleton
 from config import ConfigFactory
 from config.profile_config_loader import ProfileConfigLoader
 
+from .alias import offer_alias
 from .api import ResourceClient
 from .ui import Browser
 
@@ -66,7 +67,9 @@ def main():
     parser.add_argument("-n", "--namespace", help="list all resources in this namespace")
     args = parser.parse_args()
     try:
-        context(Path.home() / ".chthonios" / "c7s").get("application").run(args.namespace)
+        directory = Path.home() / ".chthonios" / "c7s"
+        offer_alias(directory)
+        context(directory).get("application").run(args.namespace)
     except (ValueError, OSError) as error:
         raise SystemExit(f"c7s: {error}") from error
 

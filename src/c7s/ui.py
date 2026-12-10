@@ -86,7 +86,7 @@ class Command(ModalScreen):
     BINDINGS = [("escape", "cancel", "Cancel")]
 
     def compose(self):
-        yield Input(placeholder=":ns  or  :kind [namespace]", id="command")
+        yield Input(placeholder=":ns [namespace [kind]]  or  :kind [namespace]", id="command")
 
     def on_mount(self):
         self.query_one(Input).focus()
@@ -107,7 +107,7 @@ class Help(ModalScreen):
             yield Label("Keyboard shortcuts", classes="heading")
             yield Label(
                 "j k / ↑ ↓         Move through table rows\n"
-                ":ns               Browse namespaces\n"
+                ":ns [namespace [kind]]   Browse or filter namespace resources\n"
                 ":templates        Search supported kind templates\n"
                 ":kind [namespace] Open a resource table\n"
                 "1                 Switch to default namespace\n"
@@ -404,6 +404,7 @@ class ResourceEntry(Entry):
 
 
 class ResourceTable(TableView):
+    initial_kind_filter = None
     rescoring = False
     table_type = ResourceActionTable
     BINDINGS = [
@@ -479,6 +480,10 @@ class ResourceTable(TableView):
             self.status(f"Unable to open document: {error}", error=True)
 
     def on_mount(self):
+        if self.initial_kind_filter:
+            field = self.query_one(Input)
+            field.value = self.initial_kind_filter
+            field.display = True
         if self.kind_row is None:
             self.query_one(Input).placeholder = "Filter kinds · Enter to browse matches"
 
@@ -509,7 +514,7 @@ class ResourceTable(TableView):
             self.call_after_refresh(self.render_rows)
 
     def matches(self, row, needle):
-        if self.kind_row is None and self.columns != MIXED_COLUMNS:
+        if self.kind_row is None and (self.columns != MIXED_COLUMNS or self.initial_kind_filter):
             return needle in row.kind_label.casefold()
         return super().matches(row, needle)
 
@@ -685,9 +690,12 @@ class Browser(App):
         if not text:
             return
         parts = text.split()
-        if len(parts) == 1 and parts[0].casefold() in {"ns", "namespace", "namespaces"}:
+        if len(parts) in (1, 2, 3) and parts[0].casefold() in {"ns", "namespace", "namespaces"}:
             self.return_to_landing()
-            self.show_namespaces()
+            if len(parts) >= 2:
+                self.show_resources(parts[1], kind_filter=parts[2] if len(parts) == 3 else None)
+            else:
+                self.show_namespaces()
         elif parts == ["templates"]:
             self.show_templates(self.screen.namespace)
         elif len(parts) in (1, 2):
@@ -695,7 +703,7 @@ class Browser(App):
             self.return_to_landing()
             self.show_kinds(namespace, parts[0])
         else:
-            self.screen.status("Use :ns or :kind [namespace]")
+            self.screen.status("Use :ns [namespace [kind]] or :kind [namespace]")
 
     def show_templates(self, namespace):
         async def rows():
@@ -747,7 +755,7 @@ class Browser(App):
             view.command_match = command
         self.push_screen(view)
 
-    def show_resources(self, namespace, row=None, replace=False, origin=None, parent=None, relation=None):
+    def show_resources(self, namespace, row=None, replace=False, origin=None, parent=None, relation=None, kind_filter=None):
         template = TEMPLATES.get((row.value.version, row.value.name)) if row else None
         ontology = ONTOLOGY.get((row.value.version, row.value.name)) if row else None
         if relation:
@@ -812,7 +820,7 @@ class Browser(App):
             dated_entries.sort(key=lambda pair: pair[0], reverse=True)
             view.columns = MIXED_COLUMNS if mixed else columns
             if not row:
-                placeholder = "Filter rows" if mixed else "Filter kinds"
+                placeholder = "Filter rows" if mixed and not kind_filter else "Filter kinds"
                 view.query_one(Input).placeholder = f"{placeholder} · Enter to browse matches"
             return [entry for _, entry in dated_entries]
 
@@ -830,6 +838,7 @@ class Browser(App):
 
         columns = ontology.columns if ontology else resource_columns(template)
         view = ResourceTable(title, columns, rows, select)
+        view.initial_kind_filter = kind_filter
         view.route = route
         view.namespace, view.kind_row, view.scope_origin = namespace, row, origin
         if replace:

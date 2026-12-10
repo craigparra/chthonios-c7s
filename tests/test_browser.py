@@ -183,7 +183,7 @@ def test_namespace_commands_and_all_scope(tmp_path, monkeypatch):
             "namespaces/default/ApiGroup": [],
             "namespaces/default/CustomResourceDefinition": [],
             "namespaces/default/-/resources": [],
-            "namespaces/alpha/-/resources": [item],
+            "namespaces/alpha/-/resources": [item, resource("wid", "Other")],
             "namespaces/alpha/Widget": [item],
             "kinds/Widget": [item, other, global_item],
         }
@@ -213,6 +213,16 @@ def test_namespace_commands_and_all_scope(tmp_path, monkeypatch):
             await pilot.press("1")
             await pilot.pause()
             assert app.screen.route == "namespaces/default/-/resources"
+            await pilot.press("colon", *"ns", "space", *"alpha", "enter")
+            await pilot.pause()
+            assert app.screen.route == "namespaces/alpha/-/resources"
+            assert requested[-1] == app.screen.route
+            await pilot.press("colon", *"ns", "space", *"alpha", "space", *"wid", "enter")
+            await pilot.pause()
+            assert app.screen.route == "namespaces/alpha/-/resources"
+            assert app.screen.kind_row is None
+            assert app.screen.query_one("#filter", Input).value == "wid"
+            assert [e.cells[2] for e in app.screen.visible_entries] == ["Widget"]
             await pilot.press("colon", *"wdg", "space", *"alpha", "enter")
             await pilot.pause()
             assert app.screen.entries[0].cells[:5] == ("alpha", "same", "Widget", "16m", "1970-01-02 03:30:00")
